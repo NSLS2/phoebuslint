@@ -20,7 +20,7 @@ classifiers=[
     'Topic :: Software Development :: Linter'
 ]
 dependencies = [
-    "phoebusgen @ git+https://github.com/jwlodek/phoebusgen@make-v4-pass-static-analysis",
+    "phoebusgen>=3.4.0",
     "pyyaml>=6.0.3",
 ]
 
@@ -34,7 +34,7 @@ dev = [
   "import-linter",
   "pre-commit",
   "ruff",
-  "ty",
+  "pyright>=1.1.414",
 ]
 
 docs = [
