@@ -3,7 +3,6 @@ import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import IntEnum
-from itertools import chain
 from pathlib import Path
 
 from phoebusgen.v4 import Screen
@@ -46,7 +45,7 @@ class RuleViolation:
         The code of the rule that was violated.
     rule_severity : SeverityLevel
         The severity level of the rule violation.
-    screen : Screen | Path
+    screen : Screen
         The screen where the violation was found.
     widget : optional, Widget
         The widget where the violation was found.
@@ -71,10 +70,7 @@ class RuleViolation:
     fixable: bool = False
 
     def __str__(self) -> str:
-        screen_path = (
-            self.screen.bob_file if isinstance(self.screen, Screen) else self.screen
-        )
-        location = f"Screen: {screen_path}"
+        location = f"Screen: {self.screen.bob_file}"
         if self.widget:
             location += f", Widget: {self.widget.name}"
         if self.property:
@@ -206,20 +202,14 @@ class UnsafeFixableLintRule(FixableLintRule, ABC):
 
 
 def get_all_rules() -> list[type[LintRule]]:
+    """Get every concrete LintRule subclass, at any depth of inheritance."""
     all_rules: list[type[LintRule]] = []
-    all_rules.extend(
-        rule for rule in LintRule.__subclasses__() if not inspect.isabstract(rule)
-    )
-    all_rules.extend(
-        rule
-        for rule in FixableLintRule.__subclasses__()
-        if not inspect.isabstract(rule)
-    )
-    all_rules.extend(
-        rule
-        for rule in UnsafeFixableLintRule.__subclasses__()
-        if not inspect.isabstract(rule)
-    )
+    pending: list[type[LintRule]] = list(LintRule.__subclasses__())
+    while pending:
+        rule = pending.pop(0)
+        pending.extend(rule.__subclasses__())
+        if not inspect.isabstract(rule) and rule not in all_rules:
+            all_rules.append(rule)
     return all_rules
 
 
@@ -255,7 +245,7 @@ class PhoebusLinter:
         self._fail_severity = fail_severity
         self._enable_auto_fixes = enable_fixes
         self._enable_unsafe_fixes = enable_unsafe_fixes
-        self._ignore_paths = ignore_paths or []
+        self._ignore_paths = [Path(p).resolve() for p in ignore_paths or []]
         self._show_counts = show_counts
         self._bob_file_tree: list[Path] = []
         LintRule.register_parent_linter(self)
@@ -273,6 +263,25 @@ class PhoebusLinter:
     def get_bob_file_tree(self) -> list[Path]:
         """Get the list of all .bob files available from the root directory down."""
         return self._bob_file_tree
+
+    def is_ignored(self, path: Path) -> bool:
+        """Check whether a path is, or is inside, one of the ignored paths.
+
+        Ignore paths are resolved relative to the working directory at the time
+        the linter is created.
+
+        Parameters
+        ----------
+        path : Path
+            The path to check.
+
+        Returns
+        -------
+        bool
+            True if the path should be skipped, False otherwise.
+        """
+        resolved = path.resolve()
+        return any(resolved.is_relative_to(ignored) for ignored in self._ignore_paths)
 
     def lint_screen(
         self,
@@ -308,14 +317,14 @@ class PhoebusLinter:
         if screen.bob_file is None:
             raise ValueError("Screen must be associated with a file path to be linted.")
 
-        if any(str(screen.bob_file).startswith(path) for path in self._ignore_paths):
-            logger.debug(f"Skipping ignored screen: {screen.bob_file}")
-            return {}, num_fixable
-
         if visited is None:
             visited = {}
 
         file_path = Path(screen.bob_file).resolve()
+
+        if self.is_ignored(file_path):
+            logger.debug(f"Skipping ignored screen: {screen.bob_file}")
+            return visited, num_fixable
 
         if file_path in visited:
             logger.debug(f"Skipping already-visited screen: {file_path}")
@@ -339,22 +348,22 @@ class PhoebusLinter:
                     )
                 ]
             if violations:
-                should_fix = (
-                    issubclass(rule_cls, FixableLintRule)
-                    and self._enable_auto_fixes
-                    and (
-                        not issubclass(rule_cls, UnsafeFixableLintRule)
-                        or self._enable_unsafe_fixes
-                    )
+                should_fix = self._enable_auto_fixes and (
+                    not issubclass(rule_cls, UnsafeFixableLintRule)
+                    or self._enable_unsafe_fixes
                 )
-                if should_fix:
+                if should_fix and issubclass(rule_cls, FixableLintRule):
                     screen_deleted = False
                     for violation in violations:
                         if not violation.fixable:
                             visited[file_path].append(violation)
                             continue
                         logger.info(f"Fixing violation: {violation}")
-                        fixed = rule_cls.fix(violation)
+                        try:
+                            fixed = rule_cls.fix(violation)
+                        except Exception as e:
+                            logger.error(f"Error while fixing {violation}: {e}")
+                            fixed = False
                         if not fixed:
                             visited[file_path].append(violation)
                         # In some cases, a screen will just be deleted by the fix.
@@ -378,8 +387,6 @@ class PhoebusLinter:
                 logger.debug(
                     f"Cannot lint linked screen {screen_transition.target}: {e}"
                 )
-
-        # If being called from higher level function, store results to avoid re-linting
 
         return visited, num_fixable
 
@@ -421,6 +428,10 @@ class PhoebusLinter:
             logger.debug(f"Skipping already-visited file: {file_path}")
             return visited, num_fixable
 
+        if self.is_ignored(file_path):
+            logger.debug(f"Skipping ignored file: {file_path}")
+            return visited, num_fixable
+
         if not file_path.is_file() or file_path.suffix != ".bob":
             raise FileNotFoundError(
                 f"File {file_path} does not exist or is not a .bob file."
@@ -445,18 +456,35 @@ class PhoebusLinter:
         return self.lint_screen(screen, visited=visited, num_fixable=num_fixable)
 
     def lint_directory(
-        self, dir_path: Path
+        self,
+        dir_path: Path,
+        visited: dict[Path, list[RuleViolation]] | None = None,
+        num_fixable: int = 0,
     ) -> tuple[dict[Path, list[RuleViolation]], int]:
         """Lint all .bob files in the given directory and its subdirectories.
 
-        Args:
-            dir_path (Path): The directory path to lint.
-        Returns:
-            dict[Path, list[RuleViolation]]: Map of paths to violations.
+        Parameters
+        ----------
+        dir_path : Path
+            The directory path to lint.
+        visited : dict[Path, list[RuleViolation]], optional
+            Results collected so far, which are extended rather than replaced.
+        num_fixable : int, default = 0
+            The number of fixable violations collected so far.
+
+        Returns
+        -------
+        dict[Path, list[RuleViolation]]
+            Map of paths to violations.
+        int
+            The number of fixable violations found.
         """
-        num_fixable = 0
-        visited: dict[Path, list[RuleViolation]] = {}
-        for file_path in chain(dir_path.glob("*.bob"), dir_path.glob("**/*.bob")):
+        if visited is None:
+            visited = {}
+        for file_path in sorted(dir_path.rglob("*.bob")):
+            if not file_path.exists():
+                # Removed by a fix applied while linting an earlier screen.
+                continue
             visited, num_fixable = self.lint_file(
                 file_path, visited=visited, num_fixable=num_fixable
             )
@@ -496,8 +524,8 @@ class PhoebusLinter:
         n_screens = len(results)
         n_screens_with_issues = sum(1 for issues in results.values() if len(issues) > 0)
         print(
-            f"PhoebusLint scanned {n_screens} screens, ",
-            f"{n_screens_with_issues} with violations.\n",
+            f"PhoebusLint scanned {n_screens} screens, "
+            f"{n_screens_with_issues} with violations.\n"
         )
         if n_screens_with_issues == 0:
             print(f"{GREEN}No violations found!{RESET}\n")

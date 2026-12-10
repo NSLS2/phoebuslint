@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "setuptools_scm>=8"]
+requires = ["setuptools>=77", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,17 +7,17 @@ name = 'phoebuslint'
 authors = [
     {name = 'Jakub Wlodek', email = 'jwlodek@bnl.gov'}
 ]
-description = 'Screen generator for CS-Studio Phoebus displays'
+description = 'Linter for CS-Studio Phoebus operator interface display files'
 readme = {file = 'README.md', content-type = 'text/markdown'}
-license = {file = "LICENSE"}
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dynamic = ["version"]
 requires-python = '>=3.11'
 classifiers=[
     'Programming Language :: Python :: 3',
-    'License :: OSI Approved :: BSD-3-Clause',
     'Operating System :: OS Independent',
-    'Development Status :: 3 - Pre-Alpha',
-    'Topic :: Software Development :: Linter'
+    'Development Status :: 3 - Alpha',
+    'Topic :: Software Development :: Quality Assurance'
 ]
 dependencies = [
     "phoebusgen>=3.4.0",
@@ -31,16 +31,17 @@ phoebuslint = "phoebuslint.__main__:main"
 [dependency-groups]
 dev = [
   "pytest",
+  "pytest-cov",
   "import-linter",
   "pre-commit",
   "ruff",
   "pyright>=1.1.414",
+  "npdoc2md>=0.0.1",
 ]
 
 docs = [
-  "sphinx",
-  "sphinx_rtd_theme",
-  "sphinx_autodoc_typehints",
+  "zensical",
+  "mkdocstrings-python",
 ]
 
 [tool.setuptools_scm]
@@ -58,11 +59,10 @@ addopts = """
     """
 # https://iscinumpy.gitlab.io/post/bound-version-constraints/#watch-for-warnings
 filterwarnings = "error"
-# Doctest python code in docs, python code in src docstrings, test functions in tests
-testpaths = "docs src tests"
+testpaths = "tests"
 
 [tool.ruff]
-src = ["src", "tests"]
+src = ["phoebuslint", "tests"]
 line-length = 88
 lint.select = [
     "B",   # flake8-bugbear - https://docs.astral.sh/ruff/rules/#flake8-bugbear-b
@@ -75,7 +75,7 @@ lint.select = [
     "SLF", # self - https://docs.astral.sh/ruff/settings/#lintflake8-self
 ]
 exclude = [
-    "src/phoebuslint/_version.py",
+    "phoebuslint/_version.py",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -92,4 +92,3 @@ Homepage = "https://github.com/NSLS2/phoebuslint"
 Documentation = "https://NSLS2.github.io/phoebuslint"
 Repository = "https://github.com/NSLS2/phoebuslint"
 "Bug Tracker" = "https://github.com/NSLS2/phoebuslint/issues"
-Changelog = "https://github.com/NSLS2/phoebuslint/blob/master/CHANGELOG.md"

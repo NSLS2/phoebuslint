@@ -1,13 +1,16 @@
 [project]
-site_name = "phoebuslint"
+site_name = "PhoebusLint"
 site_description = "A linter for CS-Studio Phoebus operator interface display files."
+site_url = "https://NSLS2.github.io/phoebuslint/"
 repo_url = "https://github.com/NSLS2/phoebuslint"
 edit_uri = "edit/main/docs/"
 nav = [
   { "Home" = "index.md" },
   { "Usage" = "usage.md" },
-  { "Embedding" = "embedding.md" },
-  { "API reference" = "api/ntnda_qt_viewer.md" },
+  { "Configuration" = "configuration.md" },
+  { "Rules" = "rules.md" },
+  { "Python API & custom rules" = "custom-rules.md" },
+  { "API reference" = "api.md" },
 ]
 
 [project.theme]
@@ -22,3 +25,12 @@ tables = {}
 toc.permalink = true
 pymdownx.highlight = {}
 pymdownx.superfences = {}
+
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["."]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "numpy"
+show_source = false
+show_root_heading = true
+members_order = "source"

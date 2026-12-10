@@ -8,7 +8,12 @@ from phoebuslint import (
     RuleViolation,
     SeverityLevel,
 )
-from phoebuslint.linter import RuleViolationFactory
+from phoebuslint.linter import (
+    RuleViolationFactory,
+    UnsafeFixableLintRule,
+    get_all_rule_codes,
+    get_all_rules,
+)
 
 
 def test_rule_violation():
@@ -122,12 +127,12 @@ def test_base_linter_configuration(all_rule_classes):
 def test_linter_configuration_from_kwargs(all_rule_classes):
     linter = PhoebusLinter(
         fail_severity=SeverityLevel.ERROR,
-        disabled_rule_codes=["S102", "S103"],
+        disabled_rule_codes=["S103", "S104"],
     )
     assert linter._fail_severity == SeverityLevel.ERROR
     assert len(linter._enabled_rules) == len(all_rule_classes) - 2
     assert all(
-        rule_cls.rule_code not in ["S102", "S103"] for rule_cls in linter._enabled_rules
+        rule_cls.rule_code not in ["S103", "S104"] for rule_cls in linter._enabled_rules
     )
 
 
@@ -196,7 +201,7 @@ def test_display_linting_report(capsys):
     ]
     linter.display_linting_report({Path("test_screen.bob"): violations}, 0)
     captured = capsys.readouterr()
-    assert "PhoebusLint scanned 1 screens,  1 with violations." in captured.out
+    assert "PhoebusLint scanned 1 screens, 1 with violations." in captured.out
     assert "# PhoebusLint Rule Violation Report" in captured.out
     assert (
         "[T001] TestRule1: Test warning violation (Screen: test_screen.bob)"
@@ -262,3 +267,101 @@ def test_display_linting_report_only_safe_fixes(capsys):
         in captured.out
     )
     assert "unsafe fixes" not in captured.out
+
+
+def _bob(*widgets: str, name: str = "Screen") -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<display version="2.0.0">\n'
+        f"  <name>{name}</name>\n" + "".join(widgets) + "</display>\n"
+    )
+
+
+def _embedded(file: str) -> str:
+    return (
+        '  <widget type="embedded" version="2.0.0">\n'
+        "    <name>Embedded</name>\n"
+        f"    <file>{file}</file>\n"
+        "  </widget>\n"
+    )
+
+
+def test_linked_ignored_screen_keeps_earlier_results(tmp_path):
+    (tmp_path / "ignored").mkdir()
+    (tmp_path / "ignored" / "child.bob").write_text(_bob())
+    parent = tmp_path / "parent.bob"
+    parent.write_text(_bob(_embedded("ignored/child.bob")))
+
+    linter = PhoebusLinter(ignore_paths=[str(tmp_path / "ignored")])
+    results, _ = linter.lint_file(parent)
+
+    assert parent.resolve() in results
+    assert (tmp_path / "ignored" / "child.bob").resolve() not in results
+
+
+def test_ignore_paths_match_whole_path_components(tmp_path):
+    linter = PhoebusLinter(ignore_paths=[str(tmp_path / "foo")])
+    assert linter.is_ignored(tmp_path / "foo" / "a.bob")
+    assert not linter.is_ignored(tmp_path / "foobar" / "a.bob")
+
+
+def test_ignore_paths_relative_to_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    linter = PhoebusLinter(ignore_paths=["build"])
+    assert linter.is_ignored((tmp_path / "build" / "a.bob").resolve())
+
+
+def test_lint_directory_accumulates_results(tmp_path):
+    for folder in ("a", "b"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "screen.bob").write_text(_bob())
+
+    linter = PhoebusLinter()
+    results, _ = linter.lint_directory(tmp_path / "a")
+    results, _ = linter.lint_directory(tmp_path / "b", visited=results)
+
+    assert len(results) == 2
+
+
+def test_fix_exception_does_not_abort_linting(tmp_path, monkeypatch):
+    from phoebuslint.rules import DefaultTitleSet
+
+    def _raise(cls, violation):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(DefaultTitleSet, "fix", classmethod(_raise))
+    screen_file = tmp_path / "screen.bob"
+    screen_file.write_text(_bob(name="Display"))
+
+    linter = PhoebusLinter(
+        enable_fixes=True,
+        disabled_rule_codes=[
+            code for code in get_all_rule_codes() if code != DefaultTitleSet.rule_code
+        ],
+    )
+    results, _ = linter.lint_file(screen_file)
+
+    assert [v.rule_code for v in results[screen_file.resolve()]] == ["S106"]
+
+
+class _DeepRule(UnsafeFixableLintRule):
+    rule_code = "T999"
+    description = "Rule nested below a concrete rule for discovery testing."
+
+    @classmethod
+    def check(cls, screen):
+        return []
+
+    @classmethod
+    def fix(cls, violation):
+        return False
+
+
+class _DeeperRule(_DeepRule):
+    rule_code = "T998"
+
+
+def test_get_all_rules_discovers_nested_subclasses():
+    rules = get_all_rules()
+    assert _DeepRule in rules
+    assert _DeeperRule in rules

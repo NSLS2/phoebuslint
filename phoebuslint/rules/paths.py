@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from os.path import relpath
 from pathlib import Path
+from typing import Any
 
 from phoebusgen.v4 import Screen
 from phoebusgen.v4.properties import (
@@ -10,6 +11,7 @@ from phoebusgen.v4.properties import (
     OpenWebpageAction,
 )
 from phoebusgen.v4.properties.behavior import HasActionsRulesAndScripts
+from phoebusgen.v4.properties.types import EmbeddedScript
 from phoebusgen.v4.widgets import (
     EmbeddedDisplay,
     NavigationTabs,
@@ -114,12 +116,12 @@ def closest_bob_match(
     return find_closest_bob_match(Path(file).name, origin, bob_file_tree)
 
 
-def _attr_file_setter(obj: object) -> Callable[[Path], None]:
+def _attr_file_setter(obj: Any) -> Callable[[Path], None]:
     """Return a callback that repoints the ``file`` attribute of ``obj``.
 
     Parameters
     ----------
-    obj : object
+    obj : Any
         The object whose ``file`` attribute will be repointed.
 
     Returns
@@ -129,9 +131,15 @@ def _attr_file_setter(obj: object) -> Callable[[Path], None]:
     """
 
     def setter(new_path: Path) -> None:
-        setattr(obj, "file", new_path)
+        obj.file = new_path
 
     return setter
+
+
+def _has_macro(value: str | Path) -> bool:
+    """True when a value contains a macro that can only be resolved at runtime."""
+    text = str(value)
+    return "$(" in text or "${" in text
 
 
 def _is_unset(file: str | Path | None) -> bool:
@@ -162,6 +170,28 @@ class PathReference:
     widget: Widget
     file: str | Path | None
     repoint: Callable[[Path], None]
+
+
+def _path_details(rule: type[LintRule], file: str | Path) -> str:
+    """Violation details for a path rule, used to match a violation to its ref."""
+    return f"{rule.description} Path: {file}"
+
+
+def _find_violation_ref(
+    rule: type[LintRule], violation: RuleViolation, refs: Iterable[PathReference]
+) -> PathReference | None:
+    """Find the reference a violation was reported for."""
+    for ref in refs:
+        file = _set_file(ref.file)
+        if file is None or violation.details != _path_details(rule, file):
+            continue
+        if (
+            violation.widget is not None
+            and ref.widget.root is not violation.widget.root
+        ):
+            continue
+        return ref
+    return None
 
 
 def embedded_display_refs(screen: Screen) -> Iterator[PathReference]:
@@ -313,7 +343,7 @@ def check_missing_paths(
     violations = []
     for ref in refs:
         file = _set_file(ref.file)
-        if file is None:
+        if file is None or _has_macro(file):
             continue
         path = resolve_screen_relative(file, screen)
         if not path.is_file():
@@ -322,7 +352,7 @@ def check_missing_paths(
                 rule.rule_violation_factory(
                     screen=screen,
                     widget=ref.widget,
-                    details=f"{rule.description} Path: {file}",
+                    details=_path_details(rule, file),
                     fixable=match is not None,
                 )
             )
@@ -353,19 +383,18 @@ def fix_missing_path(
         return False
 
     screen = violation.screen
-    for ref in refs:
-        file = _set_file(ref.file)
-        if file is None or f"Path: {file}" not in violation.details:
-            continue
-        new_path = closest_bob_match(file, screen, rule.get_bob_file_tree())
-        if new_path is not None:
-            logger.info(f"Repointing {ref.file} -> {new_path} in {screen.bob_file}")
-            ref.repoint(new_path)
-            return True
+    ref = _find_violation_ref(rule, violation, refs)
+    if ref is None or ref.file is None:
+        return False
+    new_path = closest_bob_match(ref.file, screen, rule.get_bob_file_tree())
+    if new_path is None:
         logger.warning(
             f"No matching .bob file found for {ref.file} in {screen.bob_file}"
         )
-    return False
+        return False
+    logger.info(f"Repointing {ref.file} -> {new_path} in {screen.bob_file}")
+    ref.repoint(new_path)
+    return True
 
 
 def check_opi_paths(
@@ -406,7 +435,7 @@ def check_opi_paths(
                 rule.rule_violation_factory(
                     screen=screen,
                     widget=ref.widget,
-                    details=f"{rule.description} Path: {file}",
+                    details=_path_details(rule, file),
                     fixable=match is not None,
                 )
             )
@@ -437,21 +466,20 @@ def fix_opi_path(
         return False
 
     screen = violation.screen
-    for ref in refs:
-        file = _set_file(ref.file)
-        if file is None or f"Path: {file}" not in violation.details:
-            continue
-        new_path = closest_bob_match(
-            Path(file).with_suffix(".bob"), screen, rule.get_bob_file_tree()
-        )
-        if new_path is not None:
-            logger.info(f"Repointing {ref.file} -> {new_path} in {screen.bob_file}")
-            ref.repoint(new_path)
-            return True
+    ref = _find_violation_ref(rule, violation, refs)
+    if ref is None or ref.file is None:
+        return False
+    new_path = closest_bob_match(
+        Path(ref.file).with_suffix(".bob"), screen, rule.get_bob_file_tree()
+    )
+    if new_path is None:
         logger.warning(
             f"No matching .bob file found for {ref.file} in {screen.bob_file}"
         )
-    return False
+        return False
+    logger.info(f"Repointing {ref.file} -> {new_path} in {screen.bob_file}")
+    ref.repoint(new_path)
+    return True
 
 
 def check_non_display_paths(
@@ -477,14 +505,14 @@ def check_non_display_paths(
     violations = []
     for ref in refs:
         file = _set_file(ref.file)
-        if file is None:
+        if file is None or _has_macro(file):
             continue
         if Path(file).suffix.lower() not in _VALID_DISPLAY_SUFFIXES:
             violations.append(
                 rule.rule_violation_factory(
                     screen=screen,
                     widget=ref.widget,
-                    details=f"{rule.description} Path: {file}",
+                    details=_path_details(rule, file),
                 )
             )
     return violations
@@ -609,20 +637,21 @@ class OpenWebpageActionInvalidUrl(LintRule):
     def check(cls, screen: Screen) -> list[RuleViolation]:
         violations = []
         for widget in get_all_widgets(screen):
-            host = widget
             if not isinstance(widget, HasActionsRulesAndScripts):
                 continue
             for action in widget.actions:
-                if isinstance(action, OpenWebpageAction) and not action.url.startswith(
-                    ("http://", "https://")
-                ):
-                    violations.append(
-                        cls.rule_violation_factory(
-                            screen=screen,
-                            widget=host,
-                            details=f"{cls.description} URL: {action.url}",
-                        )
+                if not isinstance(action, OpenWebpageAction):
+                    continue
+                url = action.url or ""
+                if _has_macro(url) or url.startswith(("http://", "https://")):
+                    continue
+                violations.append(
+                    cls.rule_violation_factory(
+                        screen=screen,
+                        widget=widget,
+                        details=f"{cls.description} URL: {url}",
                     )
+                )
         return violations
 
 
@@ -639,19 +668,21 @@ class ScriptFilePathDoesNotExist(LintRule):
     def check(cls, screen: Screen) -> list[RuleViolation]:
         violations = []
         for widget in get_all_widgets(screen):
-            host = widget
             if not isinstance(widget, HasActionsRulesAndScripts):
                 continue
             for script in widget.scripts:
-                if (
-                    script.file is not None
-                    and not resolve_screen_relative(script.file, screen).is_file()
-                ):
+                # Embedded scripts store their source inline, not in a file.
+                if isinstance(script, EmbeddedScript):
+                    continue
+                file = _set_file(script.file)
+                if file is None or _has_macro(file):
+                    continue
+                if not resolve_screen_relative(file, screen).is_file():
                     violations.append(
                         cls.rule_violation_factory(
                             screen=screen,
-                            widget=host,
-                            details=f"{cls.description} Path: {script.file}",
+                            widget=widget,
+                            details=_path_details(cls, file),
                         )
                     )
         return violations

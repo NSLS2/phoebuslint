@@ -1,5 +1,7 @@
 import argparse
+import inspect
 import logging
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -60,9 +62,9 @@ def main():
     parser.add_argument(
         "--fail-severity",
         type=str,
-        choices=["INFO", "WARNING", "ERROR"],
-        help="Set the fail severity level",
-        default="WARNING",
+        choices=[level.name for level in SeverityLevel],
+        help="Set the fail severity level (default: WARNING)",
+        default=None,
     )
     all_rule_codes = get_all_rule_codes()
     parser.add_argument(
@@ -100,10 +102,30 @@ def main():
 
     linter_config: dict[str, Any] = {}
 
-    if args.config and Path(args.config).is_file():
-        with open(args.config) as f:
-            config_content = f.read()
-            linter_config.update(yaml.safe_load(config_content))
+    if args.config:
+        config_path = Path(args.config)
+        if not config_path.is_file():
+            parser.error(f"Config file not found: {config_path}")
+        with open(config_path) as f:
+            linter_config.update(yaml.safe_load(f) or {})
+
+    valid_keys = set(inspect.signature(PhoebusLinter).parameters)
+    unknown_keys = set(linter_config) - valid_keys
+    if unknown_keys:
+        parser.error(
+            f"Unknown config option(s): {', '.join(sorted(unknown_keys))}. "
+            f"Valid options: {', '.join(sorted(valid_keys))}"
+        )
+
+    if isinstance(linter_config.get("fail_severity"), str):
+        try:
+            linter_config["fail_severity"] = SeverityLevel[
+                linter_config["fail_severity"].upper()
+            ]
+        except KeyError:
+            parser.error(
+                f"Invalid fail_severity in config: {linter_config['fail_severity']}"
+            )
 
     if args.fix:
         linter_config["enable_fixes"] = True
@@ -132,7 +154,7 @@ def main():
     if args.show_rules:
         linter.display_rules()
         if not args.paths:
-            exit(0)
+            sys.exit(0)
 
     # Build the bob file tree from cwd for path resolution
     linter.build_bob_file_tree(Path.cwd())
@@ -146,15 +168,14 @@ def main():
                 path, visited=results, num_fixable=num_fixable
             )
         elif path.is_dir():
-            results, num_fixable = linter.lint_directory(path)
+            results, num_fixable = linter.lint_directory(
+                path, visited=results, num_fixable=num_fixable
+            )
         else:
             logger.warning(f"Skipping invalid path: {path}")
 
     linter.display_linting_report(results, num_fixable)
-    if linter.did_linting_pass(results):
-        exit(0)
-    else:
-        exit(1)
+    sys.exit(0 if linter.did_linting_pass(results) else 1)
 
 
 if __name__ == "__main__":

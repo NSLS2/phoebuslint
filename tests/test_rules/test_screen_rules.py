@@ -2,9 +2,11 @@ from xml.etree import ElementTree as ET
 
 from phoebusgen.v4 import Screen
 from phoebusgen.v4.widgets import Label
+from phoebuslint.linter import UnsafeFixableLintRule
 from phoebuslint.rules import (
     DefaultTitleSet,
     EmptyScreen,
+    ExcessiveScreenHeightOrWidth,
     ExtraTagsInDisplay,
     ScreenHeightOrWidthZeroOrNegative,
     TitleEmptyOrNotSet,
@@ -73,3 +75,20 @@ def test_screen_height_or_width_zero_or_negative(sample_empty_screen: Screen):
 
     sample_empty_screen.height = 600
     assert len(ScreenHeightOrWidthZeroOrNegative.check(sample_empty_screen)) == 0
+
+
+def test_empty_screen_fix_is_unsafe():
+    """Deleting the .bob file must require --unsafe-fixes."""
+    assert issubclass(EmptyScreen, UnsafeFixableLintRule)
+
+
+def test_excessive_screen_size_fix_only_changes_flagged_dimension(
+    sample_empty_screen: Screen,
+):
+    sample_empty_screen.add_widget(Label("label1", "test", 0, 0, 100, 20))
+    violations = ExcessiveScreenHeightOrWidth.check(sample_empty_screen)
+    width_violation = next(v for v in violations if v.property == "width")
+
+    assert ExcessiveScreenHeightOrWidth.fix(width_violation) is True
+    assert sample_empty_screen.width == 110
+    assert sample_empty_screen.height == 600

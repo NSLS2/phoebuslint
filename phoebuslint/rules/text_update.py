@@ -1,8 +1,7 @@
-
 from phoebusgen.v4 import Screen
 from phoebusgen.v4.widgets import TextUpdate
 
-from phoebuslint.linter import LintRule, RuleViolation, get_all_widgets
+from ..linter import LintRule, RuleViolation, get_all_widgets
 
 
 class TextUpdateWithNoDefinedPV(LintRule):

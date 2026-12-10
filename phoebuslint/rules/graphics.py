@@ -1,7 +1,7 @@
 from phoebusgen.v4 import Screen
 from phoebusgen.v4.properties.display import HasLineWidth, HasTransparent
 
-from ..linter import FixableLintRule, RuleViolation
+from ..linter import FixableLintRule, RuleViolation, get_all_widgets
 
 
 class TransparentGraphicWithZeroLineWidth(FixableLintRule):
@@ -17,19 +17,24 @@ class TransparentGraphicWithZeroLineWidth(FixableLintRule):
     @classmethod
     def check(cls, screen: Screen) -> list[RuleViolation]:
         rule_violations = []
-        for widget in screen.get_all_widgets():
-            if isinstance(widget, HasTransparent) and isinstance(widget, HasLineWidth):
-                for rule in widget.rules:
-                    # Skip check if there is a rule that adjusts the visible, line
-                    # width, or transparent property
-                    if rule.prop_id in ("visible", "line_width", "transparent"):
-                        continue
-                if widget.transparent and widget.line_width == 0:
-                    rule_violations.append(
-                        cls.rule_violation_factory(
-                            screen=screen, widget=widget, fixable=True
-                        )
+        for widget in get_all_widgets(screen):
+            if not (
+                isinstance(widget, HasTransparent) and isinstance(widget, HasLineWidth)
+            ):
+                continue
+            # Skip widgets whose visibility, line width or transparency is
+            # controlled by a rule.
+            if any(
+                rule.prop_id in ("visible", "line_width", "transparent")
+                for rule in widget.rules
+            ):
+                continue
+            if widget.transparent and widget.line_width == 0:
+                rule_violations.append(
+                    cls.rule_violation_factory(
+                        screen=screen, widget=widget, fixable=True
                     )
+                )
         return rule_violations
 
     @classmethod

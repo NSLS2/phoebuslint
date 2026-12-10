@@ -5,6 +5,8 @@ from phoebuslint.rules.paths import (
     DisplayFilePathDoesNotExist,
     DisplayFilePathNotBobOrOpiFile,
     DisplayFilePathNotSet,
+    OpenWebpageActionInvalidUrl,
+    ScriptFilePathDoesNotExist,
 )
 
 
@@ -225,3 +227,98 @@ def test_template_instance_opi_not_fixable_without_matching_bob(tmp_path):
     violations = DisplayFileIsOpiFile.check(screen)
     assert len(violations) == 1
     assert violations[0].fixable is False
+
+
+def _display(*widgets: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<display version="2.0.0">\n'
+        "  <name>Source</name>\n" + "".join(widgets) + "</display>\n"
+    )
+
+
+def _embedded(name: str, file: str) -> str:
+    return (
+        '  <widget type="embedded" version="2.0.0">\n'
+        f"    <name>{name}</name>\n"
+        f"    <file>{file}</file>\n"
+        "  </widget>\n"
+    )
+
+
+def _label_with_scripts(*scripts: str) -> str:
+    return (
+        '  <widget type="label" version="2.0.0">\n'
+        "    <name>Label</name>\n"
+        "    <text>a</text>\n"
+        "    <scripts>\n" + "".join(scripts) + "    </scripts>\n"
+        "  </widget>\n"
+    )
+
+
+def _webpage_button(url: str) -> str:
+    return (
+        '  <widget type="action_button" version="3.0.0">\n'
+        "    <name>Button</name>\n"
+        "    <actions>\n"
+        '      <action type="open_webpage">\n'
+        f"        <url>{url}</url>\n"
+        "      </action>\n"
+        "    </actions>\n"
+        "  </widget>\n"
+    )
+
+
+def test_script_path_skips_embedded_scripts(screen_given_xml_factory):
+    screen = screen_given_xml_factory(
+        _display(
+            _label_with_scripts(
+                '      <script file="EmbeddedPy">\n'
+                "        <text><![CDATA[print(1)]]></text>\n"
+                "      </script>\n",
+                '      <script file="missing.py">\n      </script>\n',
+            )
+        )
+    )
+    violations = ScriptFilePathDoesNotExist.check(screen)
+    assert len(violations) == 1
+    assert "missing.py" in violations[0].details
+
+
+def test_display_path_with_macro_not_flagged(screen_given_xml_factory):
+    screen = screen_given_xml_factory(_display(_embedded("E", "$(DIR)/target.bob")))
+    assert len(DisplayFilePathDoesNotExist.check(screen)) == 0
+
+
+def test_webpage_url_validation(screen_given_xml_factory):
+    screen = screen_given_xml_factory(
+        _display(
+            _webpage_button("https://example.com"),
+            _webpage_button("$(DOCS_URL)/page"),
+            _webpage_button("example.com"),
+        )
+    )
+    violations = OpenWebpageActionInvalidUrl.check(screen)
+    assert len(violations) == 1
+    assert "example.com" in violations[0].details
+
+
+def test_missing_path_fix_repoints_the_violating_widget(tmp_path):
+    """Two widgets share a missing path; each violation repoints its own widget."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "target.bob").write_text(_display())
+    source_bob = tmp_path / "source.bob"
+    source_bob.write_text(
+        _display(_embedded("First", "target.bob"), _embedded("Second", "target.bob"))
+    )
+    linter = PhoebusLinter()
+    linter.build_bob_file_tree(tmp_path)
+    screen = Screen(f_name=str(source_bob))
+
+    violations = DisplayFilePathDoesNotExist.check(screen)
+    second = next(v for v in violations if v.widget and v.widget.name == "Second")
+    assert DisplayFilePathDoesNotExist.fix(second) is True
+
+    first_widget, second_widget = screen.get_widgets()
+    assert str(first_widget.file) == "target.bob"
+    assert str(second_widget.file) == "sub/target.bob"

@@ -1,15 +1,16 @@
+import itertools
 from collections.abc import Iterator, Sequence
 from statistics import median
 
 from phoebusgen.v4 import Screen
 from phoebusgen.v4.widgets import (
+    LED,
     ActionButton,
     ByteMonitor,
     CheckBox,
     ComboBox,
     Group,
     HasWidgets,
-    LED,
     Label,
     Spinner,
     Tabs,
@@ -218,9 +219,7 @@ class SetpointReadbackMisaligned(UnsafeFixableLintRule):
 
     @classmethod
     def check(cls, screen: Screen) -> list[RuleViolation]:
-        return _check_pair_alignment(
-            cls, screen, (TextEntry, ComboBox), (TextUpdate,)
-        )
+        return _check_pair_alignment(cls, screen, (TextEntry, ComboBox), (TextUpdate,))
 
     @classmethod
     def fix(cls, violation: RuleViolation) -> bool:
@@ -279,8 +278,7 @@ def _byte_label_plan(screen: Screen) -> _BytePlan:
     ]
     labels = [(w, ox, oy) for w, ox, oy in positioned if isinstance(w, Label)]
     monitor_boxes = [
-        (mox + mon.x, moy + mon.y, mon.width, mon.height)
-        for mon, mox, moy in monitors
+        (mox + mon.x, moy + mon.y, mon.width, mon.height) for mon, mox, moy in monitors
     ]
 
     # Assign each label to the single nearest monitor beside it, so labels
@@ -292,15 +290,19 @@ def _byte_label_plan(screen: Screen) -> _BytePlan:
         best: int | None = None
         best_gap: float | None = None
         for i, (mx, my, mw, mh) in enumerate(monitor_boxes):
-            if not (my - _ALIGNMENT_TOLERANCE <= center_y <= my + mh + _ALIGNMENT_TOLERANCE):
+            if not (
+                my - _ALIGNMENT_TOLERANCE <= center_y <= my + mh + _ALIGNMENT_TOLERANCE
+            ):
                 continue
             beside = (
                 lx + label.width <= mx + _EXACT_TOLERANCE
                 or lx >= mx + mw - _EXACT_TOLERANCE
             )
             gap = max(lx - (mx + mw), mx - (lx + label.width), 0)
-            if beside and gap <= _MAX_ASSOCIATION_GAP and (
-                best_gap is None or gap < best_gap
+            if (
+                beside
+                and gap <= _MAX_ASSOCIATION_GAP
+                and (best_gap is None or gap < best_gap)
             ):
                 best, best_gap = i, gap
         if best is not None:
@@ -317,7 +319,7 @@ def _byte_label_plan(screen: Screen) -> _BytePlan:
         centers = [my + (b + 0.5) * segment for b in range(nbits)]
         tolerance = _byte_label_tolerance(segment)
         associated.sort(key=lambda item: item[3])
-        for (label, lox, loy, _cy), center in zip(associated, centers):
+        for (label, lox, loy, _cy), center in zip(associated, centers, strict=True):
             plan[label.root] = (label, lox, loy, mx, mw, center, tolerance)
     return plan
 
@@ -417,7 +419,10 @@ def _cluster_by_center(widgets: Sequence[Widget]) -> list[list[Widget]]:
     clusters: list[list[Widget]] = []
     for widget in sorted(widgets, key=_h_center):
         for cluster in clusters:
-            if abs(_h_center(widget) - _h_center(cluster[0])) <= _COLUMN_CENTER_TOLERANCE:
+            if (
+                abs(_h_center(widget) - _h_center(cluster[0]))
+                <= _COLUMN_CENTER_TOLERANCE
+            ):
                 cluster.append(widget)
                 break
         else:
@@ -512,7 +517,7 @@ def _normalize_column(column: list[Widget]) -> bool:
     valid_gaps = [gap for gap in gaps if gap >= 0]
     target_gap = round(median(valid_gaps)) if valid_gaps else _MAX_COLUMN_SPACING
     target_gap = max(_MIN_WIDGET_GAP, min(target_gap, _MAX_COLUMN_SPACING))
-    for previous, widget in zip(ordered, ordered[1:]):
+    for previous, widget in itertools.pairwise(ordered):
         new_y = previous.y + previous.height + target_gap
         if widget.y != new_y:
             widget.y = new_y
@@ -521,7 +526,7 @@ def _normalize_column(column: list[Widget]) -> bool:
 
 
 class InconsistentColumnLayout(UnsafeFixableLintRule):
-    """Similar widgets stacked in a column are misaligned, mis-sized or unevenly spaced."""
+    """Similar widgets in a column are misaligned, mis-sized or unevenly spaced."""
 
     rule_code = "W123"
     rule_severity = SeverityLevel.WARNING

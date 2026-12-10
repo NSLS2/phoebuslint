@@ -8,7 +8,6 @@ from phoebusgen.v4.widgets import (
     TextEntry,
     TextUpdate,
 )
-
 from phoebuslint.rules.layout import (
     ByteMonitorLabelsMisaligned,
     InconsistentColumnLayout,

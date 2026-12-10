@@ -1,28 +1,14 @@
 import os
-from xml.etree import ElementTree as ET
 
 from phoebusgen.v4 import Screen
 
-from ..linter import FixableLintRule, LintRule, RuleViolation, SeverityLevel
-
-
-class MissingDisplayTag(LintRule):
-    """Rule that checks if a screen is missing the top-level <display> tag."""
-
-    rule_code = "S102"
-    description = "Screen is missing the top-level <display> tag."
-    rule_severity = SeverityLevel.CRITICAL
-
-    @classmethod
-    def check(cls, screen: Screen) -> list[RuleViolation]:
-        if screen.bob_file is None:
-            raise ValueError("Screen must have a bob_file attribute!")
-
-        tree = ET.parse(screen.bob_file)
-        root = tree.getroot()
-        if root.tag != "display":
-            return [cls.rule_violation_factory(screen)]
-        return []
+from ..linter import (
+    FixableLintRule,
+    LintRule,
+    RuleViolation,
+    SeverityLevel,
+    UnsafeFixableLintRule,
+)
 
 
 class TopLevelTagNotDisplay(LintRule):
@@ -97,8 +83,11 @@ class DefaultTitleSet(FixableLintRule):
         return False
 
 
-class EmptyScreen(FixableLintRule):
-    """Rule that checks if a screen is empty (has no widgets)."""
+class EmptyScreen(UnsafeFixableLintRule):
+    """Rule that checks if a screen is empty (has no widgets).
+
+    The fix deletes the .bob file, so it is only applied with unsafe fixes.
+    """
 
     rule_code = "S107"
     description = "Screen is empty (has no widgets)."
@@ -156,6 +145,7 @@ class ExcessiveScreenHeightOrWidth(FixableLintRule):
             rule_violations.append(
                 cls.rule_violation_factory(
                     screen=screen,
+                    property="width",
                     details="Screen width is significantly past the outer widget."
                     + f" Width: {screen.width}, Max X: {max_x}",
                     fixable=True,
@@ -165,6 +155,7 @@ class ExcessiveScreenHeightOrWidth(FixableLintRule):
             rule_violations.append(
                 cls.rule_violation_factory(
                     screen=screen,
+                    property="height",
                     details="Screen height is significantly past the outer widget."
                     + f" Height: {screen.height}, Max Y: {max_y}",
                     fixable=True,
@@ -176,6 +167,10 @@ class ExcessiveScreenHeightOrWidth(FixableLintRule):
     def fix(cls, violation: RuleViolation) -> bool:
         screen = violation.screen
         max_x, max_y = cls.get_outermost_widget_bounds(screen)
-        screen.width = max_x + cls.violation_threshold
-        screen.height = max_y + cls.violation_threshold
+        if violation.property == "width":
+            screen.width = max_x + cls.violation_threshold
+        elif violation.property == "height":
+            screen.height = max_y + cls.violation_threshold
+        else:
+            return False
         return True

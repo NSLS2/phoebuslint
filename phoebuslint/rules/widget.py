@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 from phoebusgen.v4 import Screen
 from phoebusgen.v4.properties import GroupStyle
 from phoebusgen.v4.properties.display import (
@@ -12,7 +14,9 @@ from phoebusgen.v4.properties.widget import HasName, HasPVName
 from phoebusgen.v4.widgets import (
     ActionButton,
     Group,
+    HasWidgets,
     Label,
+    Tabs,
     TextEntry,
     TextUpdate,
     Widget,
@@ -23,8 +27,30 @@ from ..linter import (
     LintRule,
     RuleViolation,
     SeverityLevel,
+    UnsafeFixableLintRule,
     get_all_widgets,
 )
+
+# Margin left between the outermost widget and the edge of its container when
+# a container is grown to fit its children.
+_CONTAINER_MARGIN = 10
+
+
+def _iter_with_container_size(
+    container: HasWidgets, width: int, height: int
+) -> Iterator[tuple[Widget, int, int]]:
+    """Yield every widget with the size of the container its coordinates are in.
+
+    Children of groups and tabs are positioned relative to that container, so
+    they must be bounds-checked against it rather than against the screen.
+    """
+    for widget in container.get_widgets():
+        yield widget, width, height
+        if isinstance(widget, HasWidgets):
+            yield from _iter_with_container_size(widget, widget.width, widget.height)
+        elif isinstance(widget, Tabs):
+            for tab in widget.tabs:
+                yield from _iter_with_container_size(tab, widget.width, widget.height)
 
 
 class WidgetHeightOrWidthZeroOrNegative(LintRule):
@@ -53,12 +79,14 @@ class WidgetOutOfBounds(FixableLintRule):
     @classmethod
     def check(cls, screen: Screen) -> list[RuleViolation]:
         rule_violations = []
-        for widget in get_all_widgets(screen):
+        for widget, width, height in _iter_with_container_size(
+            screen, screen.width, screen.height
+        ):
             if (
                 widget.x < 0
                 or widget.y < 0
-                or widget.x + widget.width > screen.width
-                or widget.y + widget.height > screen.height
+                or widget.x + widget.width > width
+                or widget.y + widget.height > height
             ):
                 rule_violations.append(
                     cls.rule_violation_factory(
@@ -69,28 +97,32 @@ class WidgetOutOfBounds(FixableLintRule):
 
     @classmethod
     def fix(cls, violation: RuleViolation) -> bool:
-        screen = violation.screen
         widget = violation.widget
+        if widget is None:
+            return False
         fixed = False
 
         # A negative position puts the widget off the top/left edge, which
-        # cannot be resolved by growing the screen, so clamp it into bounds.
-        if widget is not None:
-            if widget.x < 0:
-                widget.x = 0
-                fixed = True
-            if widget.y < 0:
-                widget.y = 0
-                fixed = True
+        # cannot be resolved by growing the container, so clamp it into bounds.
+        if widget.x < 0:
+            widget.x = 0
+            fixed = True
+        if widget.y < 0:
+            widget.y = 0
+            fixed = True
 
-        all_widgets = get_all_widgets(screen)
-        max_widget_x = max([w.x + w.width for w in all_widgets])
-        max_widget_y = max([w.y + w.height for w in all_widgets])
-        new_width = max(screen.width, max_widget_x + 10)
-        new_height = max(screen.height, max_widget_y + 10)
-        if new_width != screen.width or new_height != screen.height:
-            screen.width = new_width
-            screen.height = new_height
+        container = widget.parent
+        # Tab bodies are sized by their Tabs widget, so only screens and groups grow.
+        if not isinstance(container, Screen | Group):
+            return fixed
+        children = container.get_widgets()
+        max_widget_x = max(w.x + w.width for w in children)
+        max_widget_y = max(w.y + w.height for w in children)
+        new_width = max(container.width, max_widget_x + _CONTAINER_MARGIN)
+        new_height = max(container.height, max_widget_y + _CONTAINER_MARGIN)
+        if new_width != container.width or new_height != container.height:
+            container.width = new_width
+            container.height = new_height
             fixed = True
         return fixed
 
@@ -103,7 +135,7 @@ class WidgetFontTooLargeForHeight(FixableLintRule):
     description = "Font size of widget is too large given its height."
 
     # Rendered line height exceeds the nominal font size; this factor approximates
-    # that overhead for Liberation Sans, matching the width model used by W105.
+    # that overhead for Liberation Sans, matching the width model used by L102.
     _LINE_HEIGHT_FACTOR = 1.14
     # Total vertical padding (top + bottom) reserved inside the widget.
     _VERTICAL_PADDING = 0
@@ -127,7 +159,7 @@ class WidgetFontTooLargeForHeight(FixableLintRule):
                         screen=screen,
                         widget=widget,
                         details=cls.description
-                        + f"(Widget Height: {widget.height},"
+                        + f" (Widget Height: {widget.height},"
                         + f" Font Size: {widget.font.size})",
                         fixable=True,
                     )
@@ -137,7 +169,7 @@ class WidgetFontTooLargeForHeight(FixableLintRule):
     @classmethod
     def fix(cls, violation: RuleViolation) -> bool:
         widget = violation.widget
-        if not isinstance(widget, cls._WIDGET_TYPES):
+        if widget is None or not isinstance(widget, cls._WIDGET_TYPES):
             return False
         max_size = cls._max_font_size(widget.height)
         if widget.font.size > max_size:
@@ -161,6 +193,8 @@ class PVNamePropertyNotSet(LintRule):
                 not isinstance(widget, HasPVName)
                 or (isinstance(widget, HasItemsFromPV) and not widget.items_from_pv)
                 or isinstance(widget, ActionButton)
+                # TextUpdates are covered by the more specific W106.
+                or isinstance(widget, TextUpdate)
             ):
                 continue
             if not widget.pv_name or widget.pv_name.strip() == "":
@@ -251,16 +285,19 @@ class FGAndBGColorAreIdentical(LintRule):
                         screen=screen,
                         widget=widget,
                         details=cls.description
-                        + f" (foreground: {widget.foreground_color},"
-                        + f" background: {widget.background_color})",
+                        + f" (foreground: {fg}, background: {bg})",
                     )
                 )
 
         return rule_violations
 
 
-class WidgetNotVisibleAndNoRules(FixableLintRule):
-    """Check if a widget is not visible and doesn't have a visibility rule."""
+class WidgetNotVisibleAndNoRules(UnsafeFixableLintRule):
+    """Check if a widget is not visible and doesn't have a visibility rule.
+
+    The fix deletes the widget, which is unsafe because scripts may still
+    make it visible at runtime.
+    """
 
     rule_code = "W118"
     description = "Widget is not visible and doesn't have a visibility rule."
@@ -269,13 +306,10 @@ class WidgetNotVisibleAndNoRules(FixableLintRule):
     def get_not_visible_widgets(cls, screen: Screen) -> list[Widget]:
         not_visible_widgets = []
         for widget in get_all_widgets(screen):
-            if not isinstance(widget, HasVisible):
+            if not isinstance(widget, HasVisible) or widget.visible:
                 continue
-            if widget.visible is False and len(widget.rules) == 0:
+            if not any(rule.prop_id == "visible" for rule in widget.rules):
                 not_visible_widgets.append(widget)
-            elif not widget.visible:
-                if not any(rule.prop_id == "visible" for rule in widget.rules):
-                    not_visible_widgets.append(widget)
         return not_visible_widgets
 
     @classmethod
@@ -290,11 +324,10 @@ class WidgetNotVisibleAndNoRules(FixableLintRule):
 
     @classmethod
     def fix(cls, violation: RuleViolation) -> bool:
-        screen = violation.screen
         widget = violation.widget
-        if widget is None:
+        if widget is None or widget.parent is None:
             return False
-        screen.remove_widget(widget)
+        widget.parent.remove_widget(widget)
         return True
 
 
@@ -344,7 +377,7 @@ class WidgetHasInvalidDecimalFontSize(FixableLintRule):
     @classmethod
     def fix(cls, violation: RuleViolation) -> bool:
         widget = violation.widget
-        if not isinstance(widget, HasFont):
+        if widget is None or not isinstance(widget, HasFont):
             return False
         font_size_attrib = cls._extract_font_size(widget)
         if font_size_attrib is None:

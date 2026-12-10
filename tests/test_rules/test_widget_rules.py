@@ -2,16 +2,20 @@ import logging
 
 from phoebusgen.v4 import Screen
 from phoebusgen.v4.widgets import Label
-from phoebuslint.linter import PhoebusLinter
+from phoebuslint.linter import PhoebusLinter, UnsafeFixableLintRule
+from phoebuslint.rules.label import EmptyLabel
 from phoebuslint.rules.paths import (
     DisplayFileIsOpiFile,
     DisplayFilePathDoesNotExist,
     DisplayFilePathNotBobOrOpiFile,
 )
+from phoebuslint.rules.text_update import TextUpdateWithNoDefinedPV
 from phoebuslint.rules.widget import (
     DuplicateWidgetNames,
+    PVNamePropertyNotSet,
     WidgetHasInvalidDecimalFontSize,
     WidgetHeightOrWidthZeroOrNegative,
+    WidgetNotVisibleAndNoRules,
     WidgetOutOfBounds,
 )
 
@@ -389,3 +393,84 @@ def test_display_path_bob_and_opi_not_flagged(tmp_path):
     assert (
         len(DisplayFilePathNotBobOrOpiFile.check(Screen(f_name=str(opi_source)))) == 0
     )
+
+
+def _group_display(*children: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<display version="2.0.0">\n'
+        "  <name>Test</name>\n"
+        "  <width>800</width>\n"
+        "  <height>600</height>\n"
+        '  <widget type="group" version="2.0.0">\n'
+        "    <name>Group</name>\n"
+        "    <x>500</x><y>0</y><width>200</width><height>100</height>\n"
+        + "".join(children)
+        + "  </widget>\n</display>\n"
+    )
+
+
+def _nested_label(name: str, x: int, text: str = "a", visible: bool = True) -> str:
+    return (
+        '    <widget type="label" version="2.0.0">\n'
+        f"      <name>{name}</name>\n"
+        f"      <x>{x}</x><y>10</y><width>40</width><height>20</height>\n"
+        f"      <text>{text}</text>\n"
+        f"      <visible>{str(visible).lower()}</visible>\n"
+        "    </widget>\n"
+    )
+
+
+def test_widget_out_of_bounds_uses_group_coordinates(screen_given_xml_factory):
+    """Nested widgets are checked against their group, not the screen."""
+    screen = screen_given_xml_factory(
+        _group_display(_nested_label("inside", 10), _nested_label("outside", 180))
+    )
+    violations = WidgetOutOfBounds.check(screen)
+    assert [v.widget.name for v in violations if v.widget] == ["outside"]
+
+
+def test_widget_out_of_bounds_fix_grows_group(screen_given_xml_factory):
+    screen = screen_given_xml_factory(_group_display(_nested_label("outside", 180)))
+    violations = WidgetOutOfBounds.check(screen)
+    assert WidgetOutOfBounds.fix(violations[0]) is True
+    assert len(WidgetOutOfBounds.check(screen)) == 0
+    assert screen.width == 800
+
+
+def test_not_visible_fix_removes_nested_widget(screen_given_xml_factory):
+    screen = screen_given_xml_factory(
+        _group_display(_nested_label("hidden", 10, visible=False))
+    )
+    violations = WidgetNotVisibleAndNoRules.check(screen)
+    assert len(violations) == 1
+    assert WidgetNotVisibleAndNoRules.fix(violations[0]) is True
+    assert len(WidgetNotVisibleAndNoRules.check(screen)) == 0
+
+
+def test_empty_label_fix_removes_nested_widget(screen_given_xml_factory):
+    screen = screen_given_xml_factory(_group_display(_nested_label("empty", 10, "")))
+    violations = EmptyLabel.check(screen)
+    assert len(violations) == 1
+    assert EmptyLabel.fix(violations[0]) is True
+    assert len(EmptyLabel.check(screen)) == 0
+
+
+def test_widget_deleting_fixes_are_unsafe():
+    assert issubclass(WidgetNotVisibleAndNoRules, UnsafeFixableLintRule)
+    assert issubclass(EmptyLabel, UnsafeFixableLintRule)
+
+
+def test_pv_name_not_set_skips_text_update(screen_given_xml_factory):
+    """TextUpdates are reported by W106 only, not also by W115."""
+    screen = screen_given_xml_factory(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<display version="2.0.0">\n'
+        '  <widget type="textupdate" version="2.0.0">\n'
+        "    <name>tu</name>\n"
+        "    <pv_name></pv_name>\n"
+        "  </widget>\n"
+        "</display>\n"
+    )
+    assert len(PVNamePropertyNotSet.check(screen)) == 0
+    assert len(TextUpdateWithNoDefinedPV.check(screen)) == 1
